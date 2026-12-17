@@ -106,13 +106,6 @@ static void LoadConfig() {
     c.throwPitch = IniFloat(L"throw_pitch", c.throwPitch); c.swipe = IniFloat(L"titan_swipe", c.swipe); c.armSpan = IniFloat(L"arm_span", c.armSpan);
     g_cfg = c;
 }
-static void SaveTuning() {
-    wchar_t text[32];
-    swprintf_s(text, L"%.1f", g_cfg.gunPitch); WritePrivateProfileStringW(L"kbm", L"gun_pitch", text, g_ini.c_str());
-    swprintf_s(text, L"%.1f", g_cfg.gunYaw); WritePrivateProfileStringW(L"kbm", L"gun_yaw", text, g_ini.c_str());
-    swprintf_s(text, L"%.3f, %.3f, %.3f", g_cfg.ads.x, g_cfg.ads.y, g_cfg.ads.z); WritePrivateProfileStringW(L"kbm", L"gun_aim", text, g_ini.c_str());
-    Log("gun_pitch=%.1f gun_yaw=%.1f gun_aim=%.3f, %.3f, %.3f", g_cfg.gunPitch, g_cfg.gunYaw, g_cfg.ads.x, g_cfg.ads.y, g_cfg.ads.z);
-}
 // ---------- per gun tuning: F6 opens a menu, kbm-vr-guns.ini keeps the numbers per gun and optic ----------
 struct Tune { float closer = 0, up = 0, right = 0, pitch = 0, yaw = 0; };   // cm, mm, mm, degrees, degrees
 static Tune g_tune; static std::string g_gunKey; static bool g_tuning = false; static int g_tuneRow = 0; static std::wstring g_states;
@@ -471,12 +464,6 @@ static void OnPress(int vk) {
         Log("endless_ammo=%d", g_cfg.endless); return;
     }
     if (vk == VK_F7) { g_menuOverride = !g_menuOverride; Log("menu pointer override %d", g_menuOverride); return; }
-    if (vk == VK_PRIOR || vk == VK_NEXT || vk == VK_HOME || vk == VK_END) {
-        float up = vk == VK_PRIOR ? 1.f : vk == VK_NEXT ? -1.f : 0, side = vk == VK_HOME ? 1.f : vk == VK_END ? -1.f : 0;
-        if (AimHeld()) { g_cfg.ads.y += up * 0.005f; g_cfg.ads.x -= side * 0.005f; }   // aiming: move the gun itself
-        else { g_cfg.gunPitch += up; g_cfg.gunYaw += side; }
-        SaveTuning(); return;
-    }
     if (MenuMode()) return;
     switch (vk) {
     case 'Z': Recenter(); break;

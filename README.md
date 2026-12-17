@@ -72,7 +72,6 @@ In menus the mouse moves the pointer and left click selects.
 | **F6** | Gun tuning menu. The gun comes to your eye, Up/Down picks Distance, Height or Side, Left/Right changes it. Saved straight away for that gun and optic. It also has switches for hold/toggle aim, hold/toggle crouch and endless ammo. |
 | **F7** | If the mouse is doing the wrong thing (spinning your view in a menu, or moving a pointer when you want to aim), press F7 to flip it. Press again to flip back. You'll rarely need it. |
 | **F8** | Hand control to your real motion controllers and back, for the rare moment that really needs hands. |
-| **Page Up/Down, Home/End** | Nudge where the shots go against the mouse. While holding the right mouse button they move the gun instead. |
 
 When the game starts, the VR mod measures your arm span. The virtual hands do it for you: just sit up straight and look ahead.
 

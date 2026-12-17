@@ -1,7 +1,7 @@
 {
   "Name": "KBM.VR",
   "Description": "Mouse and keyboard helper for Titanfall 2 VR: one-key reload, gun pickup, sight positions, tells the input layer about menus and Titans",
-  "Version": "1.7.2",
+  "Version": "1.7.3",
   "LoadPriority": 10,
   "Localisation": ["resource/kbm_vr_english.txt"],
   "Scripts": [

@@ -8,9 +8,10 @@ VR has been sold on standing up and flailing motion controllers around. For a lo
 
 - **The mouse aims**, with the precision you're used to. You can look around freely with your head while the gun stays on target.
 - **WASD moves**, Space jumps, Shift sprints, Ctrl crouches. Wall-running works like it always has.
-- **Real VR sights.** The gun comes up to your eye when you hold the right mouse button. Every gun and optic is lined up so the shots go where the sight is, and you can fine-tune any of them in game.
+- **Real VR sights.** The gun comes up to your eye when you hold the right mouse button. Every gun and optic in the campaign comes already lined up so the shots go where the sight is.
+- **An in-game menu to fit every gun to you (F6).** Bring any gun to your eye and move it closer, higher, lower or to the side while you watch through the sight, until the sight picture is exactly how you like it. It's saved straight away for that gun and optic. The same menu switches aim and crouch between hold and toggle.
+- **Endless ammo at the press of a key (F5).** It's on by default so you can just enjoy the story. Switch it off whenever you want to manage your ammo again.
 - **No motion controllers needed.** Leave them on the desk. Pickups, reloads, grenades, punches and Titan abilities are all on keys.
-- **Endless ammo** on by default (F5 switches it off), so you can just enjoy the story.
 
 It's built on top of [CircuitLord's Titanfall 2 VR mod](https://github.com/CircuitLord/CircuitLordVRModInstaller), which does the hard work of putting the game into VR. That mod is built around motion controls. This one stands in for the controllers, so the game "sees" a pair of perfectly steady virtual hands driven by your mouse and keyboard.
 

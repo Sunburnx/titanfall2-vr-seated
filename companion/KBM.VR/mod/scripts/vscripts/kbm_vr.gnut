@@ -1,0 +1,890 @@
+untyped
+
+global function KbmVR_Init
+global function KbmVR_PromptText
+
+// Client only, on purpose. Saved games carry the server's scripts with them: a server script here would be missing
+// in older saves and would stay behind in new ones.
+
+const float KBM_VR_REACH = 95.0      // inches from the eyes to a gun you can pick up
+const float KBM_VR_REACH_DOT = 0.8  // and how close to the middle of your view it has to be
+const float KBM_VR_MARK_LOW = 0.18   // the text sits this far below the middle of its plane
+
+struct
+{
+	bool reloading = false
+	int launcherAim = 0     // which aiming with the Archer is on, 0 for none
+	int launcherAims = 0
+	array<entity> guns
+	entity pickup
+	entity boltGun
+	int boltClip = 0
+	float boltNext = 0
+	float toppedUp = 0
+	float freshDue = 0      // with endless ammo the Kraber is swapped for a new one after each shot
+	entity freshGun
+	bool endless = true
+	float tuneAway = 50    // the menu's distance, height of its first line above the sight, line spacing, width (inches) and font size
+	float tuneHigh = 29
+	float tuneStep = 3.3
+	float tuneWidth = 60
+	float tuneFont = 64
+	float holoUp = 0.35
+	float redlineUp = 0.28
+	table<string, float> opticUp = {
+		mp_weapon_dmr_threat_scope = 0.16,
+	}
+	// iron sights only: inches the eye comes closer than eye_to_sights / eye_to_scope, so it sits where the stock meets the receiver
+	table<string, float> closer = {
+		mp_weapon_esaw = 4.7,
+		mp_weapon_vinson = 4.7,
+		mp_weapon_rspn101 = 5.5,
+		mp_weapon_rspn101_og = 5.5,
+		mp_weapon_g2 = 5.9,
+		mp_weapon_lstar = 3.1,
+		mp_weapon_lmg = 4.3,
+		mp_weapon_hemlok = 4.7,
+		mp_weapon_dmr = 1.2,
+		mp_weapon_sniper = 1.4,
+		mp_weapon_shotgun = 4.7,
+		mp_weapon_car = 3.1,
+		mp_weapon_r97 = 2.8,
+		mp_weapon_hemlok_smg = 2.8,
+		// optics: the eye 7 cm behind them, 10 for the redline sight, whose posts come close
+		hcog = 7.1,
+		holosight = 7.1,
+		threat_scope = 7.1,
+		redline_sight = 5.9,
+		mp_weapon_esaw_threat_scope = 9.1,   // its point lies far behind the sight
+		mp_weapon_dmr_threat_scope = 7.1,
+		mp_weapon_esaw_holosight = 4.7,   // these two keep their iron sights
+		mp_weapon_lstar_holosight = 3.1,
+	}
+	int shots = 0
+	string hint
+	array<string> tuneLines   // the layer's gun tuning menu (F6), one entry per line
+	int level
+	entity restGun          // the gun whose roll at rest is known: which way is right, seen from the model
+	vector restRight
+	// iron sights, inches from the hand: forward, to the right of the middle of the gun, up. The models don't name them all.
+	table<string, vector> irons = {
+		mp_weapon_car = <6, 0, 6.16>,
+		mp_weapon_rspn101 = <2, 0, 5.15>,
+		mp_weapon_alternator_smg = <4, 0, 5.11>,
+		mp_weapon_hemlok = <3, 0, 7.64>,
+		mp_weapon_hemlok_smg = <5, 0, 6.66>,
+		mp_weapon_wingman = <1, 0, 4.50>,
+		mp_weapon_g2 = <6, 0, 5.44>,
+		mp_weapon_vinson = <6, 0, 6.58>,
+		mp_weapon_shotgun = <6, 0, 5.92>,
+		mp_weapon_mastiff = <6, 0, 6.90>,
+		mp_weapon_autopistol = <1, 0, 4.12>,
+		mp_weapon_semipistol = <1, 0, 3.72>,
+		mp_weapon_dmr = <3.6, 0, 6.53>,
+		mp_weapon_sniper = <1, 0, 8.77>,
+		mp_weapon_lstar = <3, 0, 9.18>,
+		mp_weapon_esaw = <5, 0, 6.62>,
+		mp_weapon_lmg = <4, 0, 7.90>,
+		mp_weapon_esaw_holosight = <5, 0, 6.62>,   // no such sight on these two, the game leaves the iron sights
+		mp_weapon_lstar_holosight = <3, 0, 9.18>,
+		mp_weapon_dmr_threat_scope = <4, 0, 6.40>,
+		mp_weapon_sniper_threat_scope = <1, 0, 8.60>,
+		mp_weapon_epg = <6, 0, 9.40>,
+		mp_weapon_rocket_launcher = <0.3, -6.44, 9.45>   // the middle of its screen, flipped out (see the model in this mod)
+	}
+} file
+
+void function KbmVR_Init()
+{
+	RegisterButtonPressedCallback( KEY_F9, KbmVR_ReloadPressed )
+	RegisterButtonPressedCallback( KEY_F11, KbmVR_LauncherAim )
+	RegisterButtonReleasedCallback( KEY_F11, KbmVR_LauncherAimOff )
+	AddCreateCallback( "weaponx", KbmVR_GunCreated )
+	AddDestroyCallback( "weaponx", KbmVR_GunDestroyed )
+	thread KbmVR_WriteState()
+	thread KbmVR_FollowRoll()
+	thread KbmVR_TuneMenu()
+	thread KbmVR_EndlessAmmo()
+	thread KbmVR_ReloadState()
+	// BT's case in the torture room (sp_skyway_v1) opens only to tracked hands, see the mod's tf2vr_eye_case.gnut
+	AddServerToClientStringCommandCallback( "TF2VR_EyeCase", KbmVR_EyeCaseStart )
+}
+
+// The mod's case: kneel at it, pull its drawers apart, take the pistol and the knife, pull out the datacore. Those steps want
+// tracked hands right down at the floor, out of reach of the virtual ones, and the mod's update can't be fed made-up hands (it
+// ends the game: "invalid hand grip"). So once the player kneels the server does what the steps lead to: the pistol from the
+// case into the hand, and the case done. The case itself stays shut on the floor.
+const asset KBM_VR_CASE_MODEL = $"models/titans/buddy/titan_buddy_hatch_eye.mdl"
+const float KBM_VR_CASE_KNEEL = 40.0    // the mod's kneel radius
+
+void function KbmVR_EyeCaseStart( array<string> args )
+{
+	if ( args.len() == 7 )
+		thread KbmVR_EyeCase( < args[0].tofloat(), args[1].tofloat(), args[2].tofloat() >, < args[3].tofloat(), args[4].tofloat(), args[5].tofloat() > )
+}
+
+void function KbmVR_EyeCase( vector origin, vector angles )
+{
+	// where the mod measures the kit from: a copy in the same pose for a moment
+	entity copy = CreateClientSidePropDynamic( origin, angles, KBM_VR_CASE_MODEL )
+	copy.Anim_PlayWithRefPoint( "bt_eye_torture_cache_pickup_idle", origin, angles, 0 )
+	WaitFrame()
+	if ( !IsValid( copy ) )
+		return
+	vector hip = copy.GetAttachmentOrigin( copy.LookupAttachment( "HEADFOCUS" ) )
+	copy.Destroy()
+	printt( "KBM.VR case at", hip )
+	AddPlayerHint( 8.0, 0.25, $"", "Walk up to BT's case" )
+
+	// the mod kneels the player this close
+	while ( true )
+	{
+		WaitFrame()
+		entity player = GetLocalViewPlayer()
+		if ( !IsValid( player ) || !IsAlive( player ) )
+			continue
+		vector toKit = hip - player.GetOrigin()
+		if ( Length( < toKit.x, toKit.y, 0 > ) <= KBM_VR_CASE_KNEEL )
+			break
+	}
+	HidePlayerHint( "Walk up to BT's case" )
+	wait 2.5   // it rights itself and unlocks
+	printt( "KBM.VR case: pistol and datacore" )
+	KbmVR_Server( "foreach(p in GetPlayerArray()){if(IsAlive(p)){try{TF2VR_TakeEyeCasePistol(p," + GetConVarInt( "tf2vr_gun_ack" ) + ")}catch(e){}}}" )
+	wait 1.0
+	KbmVR_Server( "FlagSet(\"TF2VR_EyeCaseDone\")" )
+}
+void function KbmVR_GunCreated( entity weapon )
+{
+	file.guns.append( weapon )
+}
+
+void function KbmVR_GunDestroyed( entity weapon )
+{
+	file.guns.fastremovebyvalue( weapon )
+}
+
+// The gun lying around nearest to where you look, as inches forward, right and up from your eyes. Zeros for none.
+string function KbmVR_Pickup( entity player )
+{
+	vector eye = player.CameraPosition()
+	vector view = AnglesToForward( player.CameraAngles() )
+	entity best = null
+	vector bestWay = <0, 0, 0>
+	float bestDot = KBM_VR_REACH_DOT
+	// something else the game offers to use comes first, E can only do one of them
+	entity offered = player.HasUsePrompt() ? player.GetUsePromptEntity() : null
+	bool taken = IsValid( offered ) && !file.guns.contains( offered )
+	foreach ( entity gun in file.guns )
+	{
+		if ( taken || !IsValid( gun ) || IsValid( gun.GetWeaponOwner() ) || TF2VR_PickupKind( gun ) != 0 )
+			continue
+		vector way = ( gun.GetOrigin() + gun.GetBoundingMins() * 0.5 + gun.GetBoundingMaxs() * 0.5 ) - eye
+		float dot = DotProduct( Normalize( way ), view )
+		if ( Length( way ) > KBM_VR_REACH || dot < bestDot )
+			continue
+		TraceResults trace = TraceLine( eye, eye + way, [ player, gun ], TRACE_MASK_SOLID, TRACE_COLLISION_GROUP_NONE )
+		if ( trace.startSolid || trace.fraction < 0.95 )
+			continue
+		best = gun
+		bestWay = way
+		bestDot = dot
+	}
+
+	if ( best != file.pickup )
+	{
+		file.pickup = best
+		if ( file.hint != "" )
+			HidePlayerHint( file.hint )
+		file.hint = ""
+		if ( IsValid( best ) )
+		{
+			var name = best.GetWeaponInfoFileKeyField( "shortprintname" )
+			file.hint = "E: pick up " + ( name == null ? "gun" : Localize( string( name ) ) )
+			AddPlayerHint( 6.0, 0.25, $"", file.hint )
+		}
+	}
+	if ( !IsValid( best ) )
+		return "0 0 0"
+	vector angles = <0, player.CameraAngles().y, 0>
+	return format( "%d %d %d", int( DotProduct( bestWay, AnglesToForward( angles ) ) / 2 ) * 2, int( DotProduct( bestWay, AnglesToRight( angles ) ) / 2 ) * 2, int( bestWay.z / 2 ) * 2 )
+}
+
+void function KbmVR_ReloadPressed( entity player )
+{
+	if ( !file.reloading )
+		thread KbmVR_Reload()
+}
+
+// The Archer locks on only in the game's own aiming mode, and the VR mod does not go there with this gun.
+// The key layer holds F11 while the right mouse button is down with a launcher in hand.
+void function KbmVR_LauncherAim( entity player )
+{
+	thread KbmVR_LauncherSight()
+}
+
+void function KbmVR_LauncherAimOff( entity player )
+{
+	file.launcherAim = 0
+}
+
+// a mark where the rocket goes, red once the Titan is locked
+var function KbmVR_Mark( var plane, float size )
+{
+	var mark = RuiCreate( $"ui/cockpit_console_text_center.rpak", plane, RUI_DRAW_WORLD, 100 )
+	RuiSetInt( mark, "maxLines", 1 )
+	RuiSetInt( mark, "lineNum", 1 )
+	RuiSetFloat2( mark, "msgPos", <0, 0, 0> )
+	RuiSetString( mark, "msgText", "" )
+	RuiSetFloat( mark, "msgFontSize", size )
+	RuiSetFloat( mark, "msgAlpha", 0.9 )
+	return mark
+}
+
+void function KbmVR_LauncherSight()
+{
+	file.launcherAims++
+	int mine = file.launcherAims
+	file.launcherAim = mine
+	entity player = GetLocalClientPlayer()
+	player.ClientCommand( "+zoom" )
+	var plane = RuiTopology_CreatePlane( <0, 0, 0>, <1, 0, 0>, <0, 1, 0>, false )
+	var under = RuiTopology_CreatePlane( <0, 0, 0>, <1, 0, 0>, <0, 1, 0>, false )
+	var mark = KbmVR_Mark( plane, 200.0 )
+	var label = KbmVR_Mark( under, 80.0 )
+	string shown = ""
+
+	OnThreadEnd(
+		function() : ( player, plane, under, mark, label, mine )
+		{
+			RuiDestroyIfAlive( mark )
+			RuiDestroyIfAlive( label )
+			RuiTopology_Destroy( plane )
+			RuiTopology_Destroy( under )
+			if ( file.launcherAim != mine && file.launcherAim != 0 )
+				return
+			file.launcherAim = 0
+			if ( IsValid( player ) )
+				player.ClientCommand( "-zoom" )
+		}
+	)
+
+	while ( file.launcherAim == mine && IsValid( player ) && IsAlive( player ) && !player.IsTitan() )
+	{
+		entity weapon = player.GetActiveWeapon()
+		if ( !IsValid( weapon ) || weapon.GetWeaponClassName() != "mp_weapon_rocket_launcher" )
+			break
+		float lock = 0
+		var targets = weapon.SmartAmmo_IsEnabled() ? weapon.SmartAmmo_GetTargets() : null
+		if ( targets != null )
+		{
+			foreach ( target in targets )
+				if ( target.fraction > lock )
+					lock = expect float( target.fraction )
+		}
+		entity model = player.GetViewModelEntity()
+		int muzzle = IsValid( model ) ? model.LookupAttachment( "muzzle_flash" ) : 0
+		if ( muzzle <= 0 )
+			break
+		vector eye = player.CameraPosition()
+		vector way = AnglesToForward( model.GetAttachmentAngles( muzzle ) )
+		TraceResults hit = TraceLine( eye, eye + way * 320, [ player ], TRACE_MASK_SHOT, TRACE_COLLISION_GROUP_NONE )
+		vector spot = eye + way * max( hit.fraction * 320 - 20, 40 )
+		vector look = VectorToAngles( spot - eye )
+		float size = Distance( spot, eye ) * 0.3
+		vector right = AnglesToRight( look ) * size
+		vector down = AnglesToUp( look ) * -size
+		RuiTopology_UpdatePos( plane, spot - right * 0.5 - down * ( 0.5 + KBM_VR_MARK_LOW ), right, down )
+		RuiTopology_UpdatePos( under, spot - right * 0.5 - down * ( 0.275 + KBM_VR_MARK_LOW ), right, down )
+		string state = lock >= 1 ? "LOCKED" : lock > 0 ? "LOCKING" : " "
+		if ( state != shown )   // setting a text again and again keeps it from showing
+		{
+			RuiSetString( mark, "msgText", state == "LOCKED" ? "[+]" : "+" )
+			RuiSetString( label, "msgText", state )
+			RuiSetFloat3( mark, "msgColor", state == "LOCKED" ? <1, 0.1, 0.05> : <1, 0.75, 0.2> )
+			RuiSetFloat3( label, "msgColor", state == "LOCKED" ? <1, 0.1, 0.05> : <1, 0.75, 0.2> )
+			shown = state
+		}
+		WaitFrame()
+	}
+}
+
+// the name the layer keeps a gun's own tuning under: the gun and its optic, if it has one
+string function KbmVR_GunKey( entity weapon )
+{
+	string key = weapon.GetWeaponClassName()
+	foreach ( string mod in [ "hcog", "holosight", "redline_sight", "threat_scope", "aog", "scope_4x", "scope_6x", "scope_8x", "scope_10x", "ranged_scope" ] )
+		if ( weapon.HasMod( mod ) )
+			return key + "+" + mod
+	return key
+}
+
+// Shows the layer's tuning menu (F6) as lines of text above the sight, following the gun. The layer writes them to tune.txt.
+// Endless ammo, switched with F5 in the layer (ammo.txt). A loop on the server keeps the clips of the guns in hand and the
+// grenades full, but not while a magazine is out for a hand reload. It lives in the server's root table, so every level and
+// loaded game starts it again; ::KbmAmmo says whether it fills.
+void function KbmVR_EndlessAmmo()
+{
+	string sent = ""
+	float alive = -1
+	while ( true )
+	{
+		wait 0.25
+		if ( NSDoesFileExist( "ammo.txt" ) )
+			NSLoadFile( "ammo.txt", KbmVR_AmmoLoaded )
+		entity player = GetLocalViewPlayer()
+		if ( !IsValid( player ) || !IsAlive( player ) )
+		{
+			alive = -1
+			continue
+		}
+		if ( alive < 0 )
+			alive = Time()
+		string want = file.endless ? "1" : "0"
+		if ( want == sent || Time() < alive + 1.0 )
+			continue
+		KbmVR_Server( "getroottable().KbmAmmo<-" + want )
+		if ( sent == "" )
+		{
+			// the L-STAR also wears out its lens: 140 shots from new, at 0 it burns out and only switches away (-1 on other guns)
+			// console lines: no semicolons (they split commands) and no "::", blocks keep the statements apart
+			KbmVR_Server( "getroottable().KbmFillGun<-function(w){if(IsValid(w)){{if(w.GetWeaponPrimaryClipCount()<w.GetWeaponPrimaryClipCountMax()){w.SetWeaponPrimaryClipCount(w.GetWeaponPrimaryClipCountMax())}}{if(w.GetLifetimeShotsRemaining()>=0&&w.GetLifetimeShotsRemaining()<140){w.SetLifetimeShotsRemaining(140)}}}}" )
+			KbmVR_Server( "getroottable().KbmAmmoFill<-function(){foreach(p in GetPlayerArray()){if(getroottable().KbmAmmo&&IsAlive(p)&&!GetConVarBool(\"tf2vr_reload_magazine_out\")){foreach(w in p.GetMainWeapons()){getroottable().KbmFillGun(w)}if(!p.IsTitan()){getroottable().KbmFillGun(p.GetOffhandWeapon(0))}}}}" )
+			KbmVR_Server( "if(!(\"KbmAmmoRuns\" in getroottable())){{getroottable().KbmAmmoRuns<-1}thread(function(){while(1){{getroottable().KbmAmmoFill()}WaitFrame()}})()}" )
+		}
+		sent = want
+	}
+}
+
+// for the layer's hand reload, the moment it changes: magazine out, the mod's highlight lit (it goes out once the magazine
+// in the hand lines up with the gun's magazine well, whichever gun), rounds in the clip
+void function KbmVR_ReloadState()
+{
+	string previous = ""
+	while ( true )
+	{
+		WaitFrame()
+		entity player = GetLocalViewPlayer()
+		entity weapon = IsValid( player ) ? player.GetActiveWeapon() : null
+		string state = GetConVarInt( "tf2vr_reload_magazine_out" ) + " " + GetConVarInt( "tf2vr_reload_highlight" ) + " " + ( IsValid( weapon ) ? weapon.GetWeaponPrimaryClipCount() : -1 )
+		if ( state != previous )
+			NSSaveFile( "reload.txt", state )
+		previous = state
+	}
+}
+
+void function KbmVR_AmmoLoaded( string text )
+{
+	file.endless = text.find( "0" ) != 0
+}
+
+void function KbmVR_TuneMenu()
+{
+	array<var> planes
+	array<var> marks
+	array<string> shown
+	for ( int i = 0; i < 8; i++ )
+	{
+		var plane = RuiTopology_CreatePlane( <0, 0, 0>, <1, 0, 0>, <0, 1, 0>, false )
+		planes.append( plane )
+		marks.append( KbmVR_Mark( plane, file.tuneFont ) )
+		shown.append( "" )
+	}
+	float asked = 0
+	while ( true )
+	{
+		if ( Time() > asked + 0.15 )
+		{
+			asked = Time()
+			if ( NSDoesFileExist( "tune.txt" ) )
+				NSLoadFile( "tune.txt", KbmVR_TuneLoaded )
+		}
+		entity player = GetLocalViewPlayer()
+		entity model = IsValid( player ) ? player.GetViewModelEntity() : null
+		int muzzle = IsValid( model ) ? model.LookupAttachment( "muzzle_flash" ) : 0
+		vector look = muzzle > 0 ? VectorToAngles( AnglesToForward( model.GetAttachmentAngles( muzzle ) ) ) : ( IsValid( player ) ? player.CameraAngles() : <0, 0, 0> )
+		look = < look.x, look.y, 0 >
+		vector eye = IsValid( player ) ? player.CameraPosition() : <0, 0, 0>
+		vector right = AnglesToRight( look ) * file.tuneWidth
+		vector down = AnglesToUp( look ) * -file.tuneWidth
+		for ( int i = 0; i < 8; i++ )
+		{
+			string text = i < file.tuneLines.len() ? file.tuneLines[ i ] : ""
+			if ( text != shown[ i ] )   // setting a text again and again keeps it from showing
+			{
+				RuiSetString( marks[ i ], "msgText", text == "" ? " " : text )
+				RuiSetFloat3( marks[ i ], "msgColor", i == 0 ? <1, 0.75, 0.2> : text.len() > 0 && text[ 0 ] == '>' ? <0.4, 1, 0.4> : <1, 1, 1> )
+				shown[ i ] = text
+			}
+			vector spot = eye + AnglesToForward( look ) * file.tuneAway + AnglesToUp( look ) * ( file.tuneHigh - i * file.tuneStep )
+			RuiTopology_UpdatePos( planes[ i ], spot - right * 0.5 - down * ( 0.5 + KBM_VR_MARK_LOW ), right, down )
+		}
+		WaitFrame()
+	}
+}
+
+void function KbmVR_TuneLoaded( string text )
+{
+	file.tuneLines = split( text, "\n" )
+}
+
+void function KbmVR_Server( string line )
+{
+	RunUIScript( "KbmVR_ServerLine", line )
+}
+
+// on the player, and on the gun in hand, only when there is one: a line that fails on the server ends the level
+void function KbmVR_ServerPlayer( string call )
+{
+	KbmVR_Server( "foreach(p in GetPlayerArray()){if(IsAlive(p)){p." + call + "}}" )
+}
+
+void function KbmVR_ServerGun( string call )
+{
+	KbmVR_Server( "foreach(p in GetPlayerArray()){if(IsAlive(p)&&IsValid(p.GetActiveWeapon())){p.GetActiveWeapon()." + call + "}}" )
+}
+
+// a gun left halfway through a hand reload stays locked whatever its ammo says
+bool function KbmVR_Stuck()
+{
+	return GetConVarBool( "tf2vr_reload_magazine_out" ) || GetConVarInt( "tf2vr_reload_highlight" ) != 0
+}
+
+void function KbmVR_Reload()
+{
+	entity player = GetLocalViewPlayer()
+	if ( !IsValid( player ) || !IsAlive( player ) || player.IsTitan() )
+		return
+	entity weapon = player.GetActiveWeapon()
+	if ( !IsValid( weapon ) || TF2VR_EmptyHands( weapon ) )
+		return
+	int size = weapon.GetWeaponPrimaryClipCountMax()
+	if ( size <= 0 )
+		return
+
+	// the firing range waits for the first reload
+	if ( GetMapName() == "sp_training" )
+		KbmVR_Server( "if(FlagExists(\"PlayerReloaded\"))FlagSet(\"PlayerReloaded\")" )
+
+	// an L-STAR whose lens burnt out (no shots left in it) only switches away: a new one is the new lens
+	bool burnt = weapon.GetLifetimeShotsRemaining() == 0
+	if ( !KbmVR_Stuck() && !burnt && ( weapon.GetWeaponPrimaryClipCount() >= size || player.GetWeaponAmmoStockpile( weapon ) <= 0 ) )
+		return
+
+	file.reloading = true
+	OnThreadEnd( function() : ()
+	{
+		file.reloading = false
+	} )
+
+	var field = weapon.GetWeaponInfoFileKeyField( "reload_time" )
+	float seconds = field == null ? 1.5 : string( field ).tofloat()
+	EmitSoundOnEntity( player, "Pilot_Mvmt_Boost_Card_Activate_Cloth_Arm_Raise_1P" )
+	wait seconds
+
+	player = GetLocalViewPlayer()
+	if ( !IsValid( player ) || !IsAlive( player ) || player.IsTitan() || !IsValid( weapon ) || player.GetActiveWeapon() != weapon )
+		return
+
+	int clip = weapon.GetWeaponPrimaryClipCount()
+	int reserve = player.GetWeaponAmmoStockpile( weapon )
+	int rounds = size - clip
+	if ( rounds > reserve )
+		rounds = reserve
+
+	if ( KbmVR_Stuck() || burnt )
+	{
+		KbmVR_FreshGun( weapon )
+	}
+	KbmVR_ServerGun( "SetWeaponPrimaryClipCount(" + ( clip + rounds ) + ")" )
+	KbmVR_ServerGun( "SetWeaponPrimaryAmmoCount(" + ( reserve - rounds ) + ")" )
+	EmitSoundOnEntity( player, "Wpn_LaserTripMine_Deploy_3P" )
+}
+
+// Where the sight of the gun is, in inches from the hand: along the barrel, to the right, up. Zeros when unknown.
+// sight_on is left for last, on some guns that is the ammo counter. Then how the gun is tilted in the hand (degrees down, left,
+// clockwise) and where the left hand holds it, again in inches.
+string function KbmVR_Offset( vector way, vector angles )
+{
+	return format( " %.1f %.1f %.1f", DotProduct( way, AnglesToForward( angles ) ), DotProduct( way, AnglesToUp( angles ) ), -DotProduct( way, AnglesToRight( angles ) ) )
+}
+
+// how far the mod lets a gun trail behind the hands: 0 light, 1 normal, 2 heavy
+string function KbmVR_Weight( string name )
+{
+	switch ( name )
+	{
+		case "mp_weapon_semipistol":
+		case "mp_weapon_autopistol":
+		case "mp_weapon_wingman":
+		case "mp_weapon_wingman_n":
+		case "mp_weapon_smart_pistol":
+		case "mp_weapon_smart_pistol_og":
+		case "mp_weapon_alternator_smg":
+		case "mp_weapon_car":
+		case "mp_weapon_r97":
+		case "mp_weapon_pdw":
+			return "0"
+		case "mp_weapon_lmg":
+		case "mp_weapon_lstar":
+		case "mp_weapon_esaw":
+		case "mp_weapon_sniper":
+		case "mp_weapon_doubletake":
+		case "mp_weapon_smr":
+		case "mp_weapon_epg":
+		case "mp_weapon_grenade_launcher":
+		case "mp_weapon_mgl":
+		case "mp_weapon_rocket_launcher":
+		case "mp_weapon_arc_launcher":
+		case "mp_weapon_defender":
+			return "2"
+	}
+	return "1"
+}
+
+string function KbmVR_Sight( entity player, entity weapon )
+{
+	entity model = player.GetViewModelEntity()
+	if ( !IsValid( model ) )
+		return "1 0 0 0 0 0 0 0 0 0 0"
+	int hand = model.LookupAttachment( "R_HAND" )
+	int left = model.LookupAttachment( "L_HAND" )
+	int muzzle = model.LookupAttachment( "muzzle_flash" )
+	if ( hand <= 0 || left <= 0 || muzzle <= 0 )
+		return "1 0 0 0 0 0 0 0 0 0 0"
+	vector barrel = model.GetAttachmentAngles( muzzle )
+	string grip = KbmVR_Tilt( barrel, model.GetAngles() )
+	grip += KbmVR_Offset( model.GetAttachmentOrigin( left ) - model.GetAttachmentOrigin( hand ), barrel )
+
+	array<string> points
+	foreach ( string mod in weapon.GetMods() )
+	{
+		switch ( mod )
+		{
+			case "hcog":
+				points.append( "HCOG_REAR" )
+				break
+			case "holosight":
+				points.append( "HOLO_REAR" )
+				break
+			case "redline_sight":
+				points.append( "CRO_REAR" )
+				break
+			case "threat_scope":
+			case "aog":
+				points.append( "AOG_REAR" )
+				points.append( "ACGS_REAR" )
+				break
+		}
+	}
+	string name = weapon.GetWeaponClassName()
+	string optic = ""
+	foreach ( string mod in [ "hcog", "holosight", "redline_sight", "threat_scope", "aog" ] )
+		if ( optic == "" && weapon.HasMod( mod ) )
+			optic = mod
+	string measured = name   // some optics sit elsewhere than their point says
+	foreach ( string mod in weapon.GetMods() )
+		if ( name + "_" + mod in file.irons )
+			measured = name + "_" + mod
+	string kind = "0"
+	if ( weapon.HasMod( "threat_scope" ) && name != "mp_weapon_wingman" )
+		kind = "0"
+	else if ( name == "mp_weapon_dmr" || name == "mp_weapon_sniper" || name == "mp_weapon_doubletake" || weapon.HasMod( "aog" ) )
+		kind = "1"
+	else if ( name == "mp_weapon_wingman" || name == "mp_weapon_autopistol" || name == "mp_weapon_semipistol" || name == "mp_weapon_smart_pistol" )
+		kind = "2"
+	else if ( name == "mp_weapon_rocket_launcher" )
+		kind = "3"
+	kind = KbmVR_Weight( name ) + " " + kind
+	if ( ( points.len() == 0 || measured != name ) && measured in file.irons )
+	{
+		int middle = model.LookupAttachment( "CRO_REAR" )   // the Alternator has a barrel on either side
+		vector side = model.GetAttachmentOrigin( middle > 0 ? middle : muzzle ) - model.GetAttachmentOrigin( hand )
+		float nearer = 0.0
+		if ( measured in file.closer )
+			nearer = file.closer[ measured ]
+		else if ( measured != name && optic in file.closer )
+			nearer = file.closer[ optic ]
+		float raise = measured in file.opticUp ? file.opticUp[ measured ] : 0.0
+		return kind + format( " %.1f %.2f %.2f", file.irons[ measured ].x + nearer, file.irons[ measured ].y + DotProduct( side, AnglesToUp( barrel ) ), file.irons[ measured ].z + raise ) + grip
+	}
+	int optics = points.len()   // the points of the gun's own optic come first
+	points.extend( [ "sightRear", "CRO_REAR", "HCOG_REAR", "HOLO_REAR", "ACGS_REAR", "sight_on" ] )
+
+	foreach ( int index, string point in points )
+	{
+		int sight = model.LookupAttachment( point )
+		if ( sight <= 0 )
+			continue
+		vector way = model.GetAttachmentOrigin( sight ) - model.GetAttachmentOrigin( hand )
+		if ( weapon.HasMod( "aog" ) && point == "AOG_REAR" )   // the middle of this scope's rear lens is a little behind and above its point
+			way -= AnglesToForward( barrel ) * 1.04 + AnglesToRight( barrel ) * 0.24
+		if ( point == "HCOG_REAR" )   // its point is low in the window, this puts the triangle in the middle
+			way -= AnglesToRight( barrel ) * 0.27
+		if ( index >= optics && name in file.closer )
+			way += AnglesToForward( barrel ) * file.closer[ name ]
+		else if ( index < optics && name + "_" + optic in file.closer )
+			way += AnglesToForward( barrel ) * file.closer[ name + "_" + optic ]
+		else if ( index < optics && optic in file.closer )
+			way += AnglesToForward( barrel ) * file.closer[ optic ]
+		if ( index < optics && name + "_" + optic in file.opticUp )   // the window's middle above the reticle
+			way -= AnglesToRight( barrel ) * file.opticUp[ name + "_" + optic ]
+		if ( point == "CRO_REAR" && weapon.HasMod( "redline_sight" ) )   // the same for the redline sight's red marks
+			way -= AnglesToRight( barrel ) * file.redlineUp
+		if ( point == "HOLO_REAR" )   // its point is at the foot of the sight, the middle of the ring is this far above it
+			way -= AnglesToRight( barrel ) * file.holoUp
+		return kind + KbmVR_Offset( way, barrel ) + grip
+	}
+	return kind + " 0 0 0" + grip
+}
+
+// How the gun lies in the hand, in degrees: down, left, clockwise. The barrel's own "up" points to the right of the gun.
+string function KbmVR_Tilt( vector barrel, vector hand )
+{
+	vector ahead = KbmVR_Seen( AnglesToForward( barrel ), hand )
+	vector up = KbmVR_Seen( AnglesToRight( barrel ) * -1, hand )
+	float down = -asin( max( -1.0, min( 1.0, ahead.z ) ) )
+	float left = atan2( -ahead.y, ahead.x )
+	vector levelRight = < sin( left ), cos( left ), 0 >
+	vector levelUp = < sin( down ) * cos( left ), -sin( down ) * sin( left ), cos( down ) >
+	return format( " %.1f %.1f %.1f", down * 57.2958, left * 57.2958, atan2( DotProduct( up, levelRight ), DotProduct( up, levelUp ) ) * 57.2958 )
+}
+
+vector function KbmVR_Seen( vector way, vector from )
+{
+	return < DotProduct( way, AnglesToForward( from ) ), DotProduct( way, AnglesToRight( from ) ), DotProduct( way, AnglesToUp( from ) ) >
+}
+
+// The gun rolls in the hands when you run along a wall, jump or land, which takes the sight away from the eye. Tells the layer how
+// far, in degrees to the right. The mod itself keeps the barrel pointing ahead.
+void function KbmVR_FollowRoll()
+{
+	string previous = ""
+	while ( true )
+	{
+		WaitFrame()
+		entity player = GetLocalViewPlayer()
+		float roll = 0
+		if ( IsValid( player ) && IsAlive( player ) && !player.IsTitan() && IsValid( file.restGun ) && player.GetActiveWeapon() == file.restGun && !file.restGun.IsReloading() )
+		{
+			entity model = player.GetViewModelEntity()
+			int muzzle = IsValid( model ) ? model.LookupAttachment( "muzzle_flash" ) : 0
+			if ( muzzle > 0 )
+				roll = DotProduct( KbmVR_Seen( AnglesToUp( model.GetAttachmentAngles( muzzle ) ), model.GetAngles() ), file.restRight ) * 57.3
+			if ( fabs( roll ) > 15 )   // the hands are busy
+				roll = 0
+		}
+		string text = format( "%.1f", roll )
+		if ( text != previous )
+			NSSaveFile( "roll.txt", text )
+		previous = text
+	}
+}
+
+// in a Titan, gun in hand, its holster, alive, the sight of the gun
+// a new copy of the same gun, with the same sights, starts out ready
+void function KbmVR_FreshGun( entity weapon )
+{
+	string name = "\"" + weapon.GetWeaponClassName() + "\""
+	string mods = ""
+	foreach ( string mod in weapon.GetMods() )
+		mods += ( mods == "" ? "" : "," ) + "\"" + mod + "\""
+	KbmVR_ServerPlayer( "TakeWeaponNow(" + name + ")" )
+	KbmVR_ServerPlayer( "GiveWeapon(" + name + ( mods == "" ? "" : ",[" + mods + "]" ) + ")" )
+	KbmVR_ServerPlayer( "SetActiveWeaponByName(" + name + ")" )
+}
+
+// for guns whose bolt has to be pulled after every shot: 1 for such a gun, rounds left, shots so far
+string function KbmVR_Shots( entity weapon )
+{
+	if ( weapon == null || weapon.GetWeaponClassName() != "mp_weapon_sniper" )
+	{
+		file.boltGun = null
+		return " 0 0 " + file.shots
+	}
+	// with endless ammo the clip never drops: a shot shows as the gun's next shot moving later
+	int clip = weapon.GetWeaponPrimaryClipCount()
+	float next = weapon.GetNextAttackAllowedTime()
+	bool shot = weapon == file.boltGun && ( clip < file.boltClip || next > file.boltNext + 0.05 )
+	if ( shot )
+		file.shots++
+	file.boltGun = weapon
+	file.boltClip = clip
+	file.boltNext = next
+	// the mod's bolt worked by hand lets only about every other round out: with endless ammo a new gun comes instead, the left hand stays put
+	if ( file.endless )
+	{
+		if ( shot )
+		{
+			file.freshDue = Time() + 0.3
+			file.freshGun = weapon
+		}
+		return " 0 0 " + file.shots
+	}
+	return " 1 " + clip + " " + file.shots
+}
+
+// endless ammo: the weapon files keep most guns full, the mod counts the rounds of some itself (the Kraber), those are filled up here
+void function KbmVR_TopUp( entity player, entity weapon )
+{
+	if ( !file.endless )
+		return
+	int size = weapon.GetWeaponPrimaryClipCountMax()
+	if ( size <= 0 || file.reloading || weapon.GetWeaponPrimaryClipCount() >= size || Time() < file.toppedUp + 0.4 )
+		return
+	file.toppedUp = Time()
+	KbmVR_ServerGun( "SetWeaponPrimaryClipCount(" + size + ")" )
+}
+
+void function KbmVR_WriteState()
+{
+	file.level = RandomIntRange( 1, 1000000 )   // new for every level and loaded game
+	string previous = ""
+	string sight = "1 0 0 0 0 0 0 0 0 0 0"
+	string newSight = sight
+	entity lastGun = null
+	float since = 0
+	while ( true )
+	{
+		entity player = GetLocalViewPlayer()
+		if ( IsValid( player ) )
+		{
+			bool alive = IsAlive( player )
+			bool titan = alive && player.IsTitan()
+			entity weapon = player.GetActiveWeapon()
+			bool gun = IsValid( weapon ) && !TF2VR_EmptyHands( weapon )
+
+			if ( !gun || weapon != lastGun )   // until the new gun is measured
+			{
+				sight = "1 0 0 0 0 0 0 0 0 0 0"
+				newSight = sight
+				since = Time()
+			}
+			lastGun = gun ? weapon : null
+			string now = gun && alive && !titan ? KbmVR_Sight( player, weapon ) : sight
+			if ( now != newSight )
+			{
+				newSight = now
+				since = Time()
+			}
+			// not while the hands are still moving or a jump swings the gun, and a known gun keeps its numbers while it is reloaded
+			bool first = sight == "1 0 0 0 0 0 0 0 0 0 0"
+			bool still = player.IsOnGround() && !player.IsWallRunning()
+			if ( !gun )
+				file.restGun = null
+			else if ( Time() - since > ( first ? 0.25 : 1.5 ) && ( first || still ) && ( sight != newSight || file.restGun != weapon ) )
+			{
+				sight = newSight
+				entity model = player.GetViewModelEntity()
+				int muzzle = IsValid( model ) ? model.LookupAttachment( "muzzle_flash" ) : 0
+				if ( muzzle > 0 )
+				{
+					file.restRight = KbmVR_Seen( AnglesToRight( model.GetAttachmentAngles( muzzle ) ), model.GetAngles() )
+					file.restGun = weapon
+				}
+			}
+
+			if ( gun && alive )
+				KbmVR_TopUp( player, weapon )
+			if ( file.freshDue > 0 && Time() >= file.freshDue )
+			{
+				file.freshDue = 0
+				if ( gun && alive && !titan && weapon == file.freshGun )
+					KbmVR_FreshGun( weapon )
+			}
+			string state = ( titan ? "1 " : "0 " ) + ( gun ? "1 " : "0 " ) + GetConVarInt( "tf2vr_gun_slot" ) + ( alive ? " 1 " : " 0 " ) + file.level + " " + sight + " " + ( alive && !titan ? KbmVR_Pickup( player ) : "0 0 0" ) + KbmVR_Shots( gun && !titan ? weapon : null ) + " " + ( gun && alive && !titan ? KbmVR_GunKey( weapon ) : "-" )
+			if ( state != previous )
+				NSSaveFile( "client.txt", state )
+			previous = state
+		}
+		wait 0.1
+	}
+}
+
+// the mod's hints in terms of keys. play.ps1 lets the mod's own function ask here first, "-" keeps its text.
+string function KbmVR_PromptText( OnscreenHint hint )
+{
+	switch ( hint.locStringGamepad )
+	{
+		case "#TRAINING_HINT_OBJECTIVE":
+			return "Hold Tab to see objectives"
+		case "#TRAINING_HINT_ADS":
+		case "#TRAINING_HINT_ADS_ALT":
+		case "#TRAINING_HINT_ADS_KBM":
+			return "Hold the right mouse button to aim"
+		case "#TRAINING_HINT_JUMP":
+		case "#SP_SHELL_JUMP_HINT":
+			return "Press Space to jump"
+		case "#TRAINING_HINT_DOUBLEJUMP":
+		case "#SP_SHELL_DOUBLE_JUMP_HINT":
+			return "Press Space again in midair to double jump"
+		case "#TRAINING_HINT_SPRINT_BUTTON":
+		case "#TRAINING_HINT_SPRINT_BUTTON_KBM":
+			return "Press Shift to sprint"
+		case "#TRAINING_HINT_CROUCH":
+			return "Hold Ctrl to crouch. Sprint first to slide"
+		case "#HINT_CROUCH":
+		case "#SP_SHELL_CROUCH_HINT":
+			return "Hold Ctrl to crouch"
+		case "#TRAINING_HINT_RELOAD":
+		case "#TRAINING_HINT_RELOAD_KBM":
+		case "#TF2VR_HINT_MAGAZINE":
+			return "Press R to reload"
+		case "#TRAINING_HINT_WEAPON_PICKUP":
+		case "#TRAINING_HINT_WEAPON_PICKUP_KBM":
+			return "Look at an outlined weapon and press E to take it"
+		case "#TRAINING_HINT_WEAPON_SWAP":
+			return "Press 1 for your primary and 2 for your second gun, or turn the mouse wheel"
+		case "#TF2VR_HINT_DRAW":
+			return "Press 1 to draw your gun"
+		case "#TF2VR_HINT_HIP":
+			return "Press 2 to draw your second gun"
+		case "#TF2VR_HINT_REPLACE":
+			return "Taking a new gun replaces the last gun you held"
+		case "#TF2VR_HINT_RECENTER":
+			return "Look straight ahead and press Z to recenter"
+		case "#BEACON_SWITCH_TO_ARC_TOOL_HINT":
+			return "Press 3 to draw the Arc Tool"
+		case "#BEACON_ARC_TOOL_ACTIVATE_SWITCHES_HINT":
+			return "Press 3 for the Arc Tool. Aim it at a switch and hold the left mouse button"
+		case "#TRAINING_HINT_GRENADE":
+			return "Press Q to throw a grenade"
+		case "#TF2VR_HINT_SATCHEL":
+		case "#SATCHEL_HINT_TAP_TWICE":
+			return "Press E to detonate planted satchels"
+		case "#TRAINING_HINT_MELEE":
+			return "Press F to punch"
+		case "#TRAINING_HINT_CLOAK":
+			return "Press the middle mouse button to cloak"
+		case "#TIMESHIFT_HINT_DEFAULT":
+		case "#TIMESHIFT_HINT_COMBAT":
+		case "#TIMESHIFT_HINT_PAST":
+		case "#TIMESHIFT_HINT_PRESENT":
+			return "Press the middle mouse button to time travel"
+		case "#TRAINING_HINT_LEECH":
+			return "Hold E to hack a nearby Spectre"
+		case "#TRAINING_HINT_GAUNTLET_RESTART":
+			return "Press the Up arrow and select Restart Gauntlet"
+		case "#HINT_LOGBOOK_UPDATED":
+			return "Logbook updated. Press the Up arrow"
+		case "#HINT_DASH":
+			return "Hold W, A, S or D and press Space to dash"
+		case "#TITAN_TRAINING_HINT_VORTEX":
+		case "#TITAN_TRAINING_HINT_VORTEX_KBM":
+			return "Hold the middle mouse button to catch bullets. Release to fire them back"
+		case "#TITAN_TRAINING_HINT_MISSILE_SYSTEM":
+		case "#TITAN_TRAINING_HINT_MISSILE_SYSTEM_KBM":
+			return "Hold Q to lock on. Release to fire"
+		case "#CRANE_OPERATION_HINT_KEYBOARD":
+		case "#CRANE_OPERATION_HINT_GAMEPAD":
+		case "#CRANE_OPERATION_HINT_GAMEPAD_SOUTHPAW":
+			return "Use W A S D to move the crane. Press E to exit"
+		case "#HINT_WEAPON_PRESS":
+		case "#HINT_WEAPON_HOLD":
+			table<string, string> keys = { ["%offhand0%"] = "Q", ["%offhand1%"] = "the middle mouse button", ["%offhand2%"] = "G", ["%offhand3%"] = "V" }
+			if ( hint.stringArg1 in keys )
+				return "Press " + keys[ hint.stringArg1 ] + " for " + Localize( hint.stringArg2 )
+			break
+	}
+	return "-"
+}

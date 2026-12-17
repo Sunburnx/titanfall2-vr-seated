@@ -1,0 +1,4 @@
+WeaponData
+{
+	"ads_move_speed_scale" "1.43"
+}

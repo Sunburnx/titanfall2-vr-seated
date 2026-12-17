@@ -1,0 +1,16 @@
+# build output (bin\kbm-vr-layer.dll is kept: it is the ready-made download)
+build/
+build-check/
+
+# personal: test tools, saves, logs, your own settings
+sim/
+save-backup/
+bin/kbm-vr.log
+bin/kbm-vr-guns.ini
+bin/grip-was-toggle.txt
+game-path.txt
+
+# models and other files of the VR mod or the game are never part of this repository
+*.mdl
+*.vpk
+*.bak

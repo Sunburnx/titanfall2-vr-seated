@@ -1,0 +1,10 @@
+{
+    "file_format_version": "1.0.0",
+    "api_layer": {
+        "name": "XR_APILAYER_LOCAL_titanfall2_kbm",
+        "library_path": ".\\kbm-vr-layer.dll",
+        "api_version": "1.0",
+        "implementation_version": "1",
+        "description": "Mouse and keyboard for Titanfall 2 VR"
+    }
+}
